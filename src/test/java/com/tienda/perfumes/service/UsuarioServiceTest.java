@@ -81,6 +81,56 @@ class UsuarioServiceTest {
     }
 
     @Test
+    void registroGoogleCreaClienteSinDatosAdicionales() {
+        when(usuarioRepository.save(any(Usuario.class))).thenAnswer(inv -> inv.getArgument(0));
+        Usuario nuevo = usuarioService.registrarConGoogle("ANA@gmail.com", "google-sub-1", "Ana", "Paz");
+        assertThat(nuevo.getCorreo()).isEqualTo("ana@gmail.com");
+        assertThat(nuevo.getGoogleSub()).isEqualTo("google-sub-1");
+        assertThat(nuevo.getNombre()).isEqualTo("Ana");
+        assertThat(nuevo.getApellido()).isEqualTo("Paz");
+        assertThat(nuevo.getRol()).isEqualTo("cliente");
+        assertThat(nuevo.getRut()).isNull();
+        assertThat(nuevo.getDireccion()).isNull();
+        assertThat(nuevo.getRegion()).isNull();
+        assertThat(nuevo.getComuna()).isNull();
+        assertThat(nuevo.getPasswordHash()).startsWith("$2");
+        verify(usuarioRepository, never()).existsByRut(any());
+    }
+
+    @Test
+    void registroGoogleRechazaCorreoDuplicado() {
+        when(usuarioRepository.existsByCorreo("ana@gmail.com")).thenReturn(true);
+        assertThatThrownBy(() -> usuarioService.registrarConGoogle("ana@gmail.com", "sub", "Ana", "Paz"))
+                .isInstanceOf(ConflictoException.class);
+        verify(usuarioRepository, never()).save(any());
+    }
+
+    @Test
+    void registroGoogleRechazaIdentidadDuplicada() {
+        when(usuarioRepository.findByGoogleSub("sub")).thenReturn(Optional.of(new Usuario()));
+        assertThatThrownBy(() -> usuarioService.registrarConGoogle("ana@gmail.com", "sub", "Ana", "Paz"))
+                .isInstanceOf(ConflictoException.class);
+        verify(usuarioRepository, never()).save(any());
+    }
+
+    @Test
+    void adminPuedeEditarCuentaGoogleSinRutNiDominioManual() {
+        Usuario guardado = new Usuario();
+        guardado.setCorreo("ana@duocuc.cl");
+        guardado.setGoogleSub("sub");
+        guardado.setRol("cliente");
+        guardado.setNombre("Ana");
+        guardado.setApellido("Paz");
+        when(usuarioRepository.findByCorreo("ana@duocuc.cl")).thenReturn(Optional.of(guardado));
+        when(usuarioRepository.save(any(Usuario.class))).thenAnswer(inv -> inv.getArgument(0));
+        var datos = new UsuarioAdminRequest("", "ana@duocuc.cl", "Ana", "Paz", null,
+                "cliente", null, null, null, "");
+        Usuario editado = usuarioService.actualizarUsuario("ana@duocuc.cl", datos);
+        assertThat(editado.getRut()).isNull();
+        assertThat(editado.getGoogleSub()).isEqualTo("sub");
+    }
+
+    @Test
     @DisplayName("Login: acepta la contraseña correcta y rechaza una incorrecta")
     void autenticar() {
         Usuario guardado = new Usuario();

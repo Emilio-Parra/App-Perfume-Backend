@@ -12,7 +12,8 @@ public class Usuario {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, unique = true)
+    // Las cuentas Google pueden no tener RUN; MySQL permite varios NULL en un índice UNIQUE.
+    @Column(nullable = true, unique = true)
     private String rut;
 
     @Column(nullable = false, unique = true)

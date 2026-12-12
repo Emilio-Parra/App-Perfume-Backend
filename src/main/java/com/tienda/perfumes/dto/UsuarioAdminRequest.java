@@ -5,7 +5,7 @@ import com.tienda.perfumes.validation.RutValido;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Size;
 
 /**
@@ -17,21 +17,17 @@ import jakarta.validation.constraints.Size;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record UsuarioAdminRequest(
 
-        @NotBlank(message = "El RUN es obligatorio.")
         @RutValido
         String rut,
 
         @NotBlank(message = "El correo es obligatorio.")
         @Size(max = 100, message = "El correo no puede superar 100 caracteres.")
-        @Pattern(regexp = ReglasUsuario.CORREO_PERMITIDO,
-                message = ReglasUsuario.MENSAJE_CORREO)
+        @Email(message = "Ingresa un correo válido.")
         String correo,
 
-        @NotBlank(message = "El nombre es obligatorio.")
         @Size(max = 50, message = "El nombre no puede superar 50 caracteres.")
         String nombre,
 
-        @NotBlank(message = "El apellido es obligatorio.")
         @Size(max = 100, message = "El apellido no puede superar 100 caracteres.")
         String apellido,
 

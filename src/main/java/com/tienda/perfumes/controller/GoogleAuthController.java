@@ -2,12 +2,15 @@ package com.tienda.perfumes.controller;
 
 import com.tienda.perfumes.config.ApiRutas;
 import com.tienda.perfumes.model.Usuario;
+import com.tienda.perfumes.repository.AdministradorRepository;
+import com.tienda.perfumes.service.UsuarioService;
+import com.tienda.perfumes.service.GooglePeopleService;
 import com.tienda.perfumes.repository.UsuarioRepository;
 import com.tienda.perfumes.security.JwtService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -27,10 +30,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Login con Google Identity Services para cuentas existentes de la tienda.
+ * Login y registro con Google Identity Services.
  * La identidad se verifica con las claves publicas de Google (RS256).
  * NO da permisos ADMIN, NO acepta correos enviados por el frontend sin verificar,
- * NO crea usuarios incompletos sin RUN/direccion, y conserva los JWT propios.
+ * Crea clientes con los datos verificados de Google y conserva los JWT propios.
  */
 @RestController
 @RequestMapping(ApiRutas.V1 + "/auth")
@@ -42,13 +45,30 @@ public class GoogleAuthController {
 
     private final UsuarioRepository usuarios;
     private final JwtService jwtService;
+    private final UsuarioService usuarioService;
+    private final AdministradorRepository administradores;
+    private final String adminEmail;
     private final NimbusJwtDecoder googleDecoder;
     private final String googleClientId;
+    private final GooglePeopleService people;
+    private final String googleClientSecret;
+    private final String googleOrigin;
 
     public GoogleAuthController(UsuarioRepository usuarios, JwtService jwtService,
-            @Value("${GOOGLE_CLIENT_ID:}") String googleClientId) {
+            UsuarioService usuarioService, AdministradorRepository administradores,
+            @Value("${ADMIN_EMAIL:admin@duoc.cl}") String adminEmail,
+            @Value("${GOOGLE_CLIENT_ID:}") String googleClientId,
+            GooglePeopleService people,
+            @Value("${GOOGLE_CLIENT_SECRET:}") String googleClientSecret,
+            @Value("${GOOGLE_ORIGIN:http://localhost:5173}") String googleOrigin) {
+        this.people = people;
+        this.googleClientSecret = googleClientSecret.trim();
+        this.googleOrigin = googleOrigin.trim();
         this.usuarios = usuarios;
         this.jwtService = jwtService;
+        this.usuarioService = usuarioService;
+        this.administradores = administradores;
+        this.adminEmail = adminEmail == null ? "" : adminEmail.trim();
         this.googleClientId = googleClientId == null ? "" : googleClientId.trim();
         this.googleDecoder = NimbusJwtDecoder.withJwkSetUri(GOOGLE_JWKS)
                 .jwsAlgorithm(SignatureAlgorithm.RS256)
@@ -56,21 +76,43 @@ public class GoogleAuthController {
     }
 
     public record GoogleRequest(
-            @NotBlank(message = "La credencial de Google es obligatoria.") String credential) {}
+            String credential, String code) {}
 
     @PostMapping("/google")
     @Transactional
-    @Operation(summary = "Iniciar sesión con Google (cuenta cliente/vendedor ya registrada)")
-    public ResponseEntity<?> iniciarConGoogle(@Valid @RequestBody GoogleRequest solicitud) {
+    @Operation(summary = "Iniciar sesión o registrar automáticamente un cliente con Google")
+    public ResponseEntity<?> iniciarConGoogle(@Valid @RequestBody GoogleRequest solicitud,
+            @RequestHeader(value = "Origin", required = false) String origin,
+            @RequestHeader(value = "X-Requested-With", required = false) String requestedWith) {
         if (googleClientId.isBlank()) {
             return error(HttpStatus.SERVICE_UNAVAILABLE,
                     "El inicio con Google todavía no está configurado en este servidor.");
         }
 
+        String credential = solicitud.credential();
+        String googleAccessToken = null;
+        if (solicitud.code() != null && !solicitud.code().isBlank()) {
+            if (!googleOrigin.equals(origin) || !"XMLHttpRequest".equals(requestedWith)) {
+                return error(HttpStatus.FORBIDDEN, "Origen de autorización Google no permitido.");
+            }
+            if (googleClientSecret.isBlank()) {
+                return error(HttpStatus.SERVICE_UNAVAILABLE, "La importación de Google no está configurada. Usa el acceso normal con Google.");
+            }
+            try {
+                var tokens = people.intercambiar(solicitud.code(), googleClientId, googleClientSecret, googleOrigin);
+                credential = tokens.idToken();
+                googleAccessToken = tokens.accessToken();
+            } catch (RuntimeException ex) {
+                return error(HttpStatus.UNAUTHORIZED, "No se pudo autorizar la importación. Intenta de nuevo o usa el acceso normal con Google.");
+            }
+        }
+        if (credential == null || credential.isBlank()) {
+            return error(HttpStatus.BAD_REQUEST, "La credencial de Google es obligatoria.");
+        }
         Jwt jwt;
         try {
             // Verifica firma y fechas de expiracion con las claves publicas de Google.
-            jwt = googleDecoder.decode(solicitud.credential());
+            jwt = googleDecoder.decode(credential);
         } catch (JwtException | IllegalArgumentException ex) {
             return error(HttpStatus.UNAUTHORIZED, "La credencial de Google no es válida.");
         }
@@ -108,14 +150,26 @@ public class GoogleAuthController {
                     "Usa una cuenta Gmail o una cuenta institucional de Google Workspace.");
         }
 
+        if (correo.length() > 100) {
+            return error(HttpStatus.BAD_REQUEST, "El correo no puede superar 100 caracteres.");
+        }
+        if ("admin@duoc.cl".equals(correo) || adminEmail.equalsIgnoreCase(correo)
+                || administradores.existsByCorreo(correo)) {
+            return error(HttpStatus.FORBIDDEN, "El administrador debe iniciar sesión por el acceso habitual.");
+        }
+
         // 'sub' es un identificador estable de Google; el email puede cambiar.
         Usuario usuario = usuarios.findByGoogleSub(subject).orElse(null);
         if (usuario == null) {
             // Vinculacion inicial solo con correo verificado por Google.
             usuario = usuarios.findByCorreo(correo).orElse(null);
             if (usuario == null) {
-                return error(HttpStatus.CONFLICT,
-                        "Primero regístrate en la tienda con ese correo y después usa Google.");
+                String nombre = textoPerfil(jwt.getClaimAsString("given_name"), 50);
+                if (nombre.isBlank()) {
+                    nombre = textoPerfil(jwt.getClaimAsString("name"), 50);
+                }
+                usuario = usuarioService.registrarConGoogle(correo, subject, nombre,
+                        textoPerfil(jwt.getClaimAsString("family_name"), 100));
             }
             if (usuario.getGoogleSub() != null && !usuario.getGoogleSub().equals(subject)) {
                 return error(HttpStatus.FORBIDDEN, "Esta cuenta ya está vinculada a otro usuario de Google.");
@@ -130,6 +184,11 @@ public class GoogleAuthController {
 
         if (usuario.getGoogleSub() == null) {
             usuario.setGoogleSub(subject);
+            usuarios.save(usuario);
+        }
+
+        if (googleAccessToken != null && "cliente".equals(rol)) {
+            people.completarDatos(usuario, googleAccessToken);
             usuarios.save(usuario);
         }
 
@@ -156,6 +215,12 @@ public class GoogleAuthController {
         respuesta.put("tipoToken", "Bearer");
         respuesta.put("expiraEnMinutos", jwtService.getExpiracionMinutos());
         return ResponseEntity.ok(respuesta);
+    }
+
+    private String textoPerfil(String texto, int maximo) {
+        if (texto == null) return "";
+        String limpio = texto.trim();
+        return limpio.length() > maximo ? limpio.substring(0, maximo) : limpio;
     }
 
     private ResponseEntity<Map<String, String>> error(HttpStatus status, String mensaje) {

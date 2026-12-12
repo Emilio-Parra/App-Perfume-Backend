@@ -2,6 +2,7 @@
 package com.tienda.perfumes.service;
 
 import com.tienda.perfumes.dto.RegistroRequest;
+import com.tienda.perfumes.dto.ReglasUsuario;
 import com.tienda.perfumes.dto.UsuarioAdminRequest;
 import com.tienda.perfumes.exception.ConflictoException;
 import com.tienda.perfumes.exception.RecursoNoEncontradoException;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 @Service
 public class UsuarioService {
@@ -111,6 +113,27 @@ public class UsuarioService {
         return usuarioRepository.save(nuevo);
     }
 
+    // Se llama solo después de verificar el token firmado de Google.
+    @Transactional
+    public Usuario registrarConGoogle(String correoVerificado, String googleSub,
+                                      String nombre, String apellido) {
+        String correo = normalizarCorreo(correoVerificado);
+        if (usuarioRepository.existsByCorreo(correo)
+                || usuarioRepository.findByGoogleSub(googleSub).isPresent()) {
+            throw new ConflictoException("La cuenta ya existe. Vuelve a iniciar sesión con Google.");
+        }
+        Usuario nuevo = new Usuario();
+        nuevo.setCorreo(correo);
+        nuevo.setGoogleSub(googleSub);
+        nuevo.setNombre(recortar(nombre));
+        nuevo.setApellido(recortar(apellido));
+        nuevo.setRol(ROL_CLIENTE);
+        // RUN y datos de envío permanecen NULL: no se inventan datos personales.
+        // El hash aleatorio no se entrega a nadie; la cuenta entra mediante Google.
+        nuevo.setPasswordHash(passwordEncoder.encode(UUID.randomUUID().toString()));
+        return usuarioRepository.save(nuevo);
+    }
+
     // Validar las credenciales para iniciar sesión
     @Transactional(readOnly = true)
     public Optional<Usuario> autenticar(String correo, String contrasena) {
@@ -154,6 +177,11 @@ public class UsuarioService {
     @Transactional
     public Usuario crearUsuario(UsuarioAdminRequest datos) {
         String rol = normalizarRol(datos.rol());
+        validarCorreoManual(normalizarCorreo(datos.correo()));
+        if (datos.nombre() == null || datos.nombre().isBlank()
+                || datos.apellido() == null || datos.apellido().isBlank()) {
+            throw new IllegalArgumentException("Nombre y apellido son obligatorios.");
+        }
 
         if (datos.pass() == null || datos.pass().isBlank()) {
             throw new IllegalArgumentException("La contraseña es obligatoria para un usuario nuevo.");
@@ -179,11 +207,24 @@ public class UsuarioService {
 
         String nuevoCorreo = normalizarCorreo(datos.correo());
         String nuevoRut = normalizarRut(datos.rut());
+        if (nuevoRut != null && nuevoRut.isBlank()) nuevoRut = null;
+        if (nuevoRut == null && usuario.getRut() != null && !usuario.getRut().isBlank()) {
+            throw new IllegalArgumentException("El RUN es obligatorio para esta cuenta.");
+        }
+        if (!nuevoCorreo.equals(usuario.getCorreo())) validarCorreoManual(nuevoCorreo);
+        if ((datos.nombre() == null || datos.nombre().isBlank())
+                && usuario.getNombre() != null && !usuario.getNombre().isBlank()) {
+            throw new IllegalArgumentException("El nombre es obligatorio.");
+        }
+        if ((datos.apellido() == null || datos.apellido().isBlank())
+                && usuario.getApellido() != null && !usuario.getApellido().isBlank()) {
+            throw new IllegalArgumentException("El apellido es obligatorio.");
+        }
 
         if (!nuevoCorreo.equals(usuario.getCorreo()) && usuarioRepository.existsByCorreo(nuevoCorreo)) {
             throw new ConflictoException("Ese correo ya está en uso.");
         }
-        if (!nuevoRut.equals(usuario.getRut()) && usuarioRepository.existsByRut(nuevoRut)) {
+        if (nuevoRut != null && !nuevoRut.equals(usuario.getRut()) && usuarioRepository.existsByRut(nuevoRut)) {
             throw new ConflictoException("Ese RUN ya está en uso.");
         }
 
@@ -246,6 +287,12 @@ public class UsuarioService {
     private void validarLargoContrasena(String contrasena) {
         if (contrasena.length() < 4 || contrasena.length() > 10) {
             throw new IllegalArgumentException("La contraseña debe tener entre 4 y 10 caracteres.");
+        }
+    }
+
+    private void validarCorreoManual(String correo) {
+        if (correo == null || !correo.matches(ReglasUsuario.CORREO_PERMITIDO)) {
+            throw new IllegalArgumentException(ReglasUsuario.MENSAJE_CORREO);
         }
     }
 
